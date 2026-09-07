@@ -3,20 +3,24 @@
 #define TILE_DIM 16
 
 __global__ void tiled_matmul_kernel(const float* A, const float* B, float* C, int M, int N, int K) {
-
+    //thread mapping
     int row = blockIdx.y * blockDim.y + threadIdx.y;
     int col = blockIdx.x * blockDim.x + threadIdx.x;
 
+    //shared mem
     __shared__ float SA[TILE_DIM][TILE_DIM];
     __shared__ float SB[TILE_DIM][TILE_DIM];
 
     float cValue = 0.0f;
-    //how many tiles are needed to compute the dot product
-    for(int t = 0; t < (K + blockDim.x - 1) / blockDim.x; ++t){
-        //collaborative loading of tile into sharded memory
-        int acol = t * blockDim.x + threadIdx.x;
-        if(row < M && acol < K){
-            SA[threadIdx.y][threadIdx.x] = A[row * K + acol];
+
+    //computing over K-dim to know how much tile i need
+    for(int t = 0; t < (K + TILE_DIM - 1) / TILE_DIM; ++t){
+        //loading row and col from global to shared thread[row][col]
+
+        // aCol tells us which column of the ORIGINAL A matrix this thread should load.
+        int aCol = t * blockDim.x + threadIdx.x;
+        if(row < M && aCol < K){
+          SA[threadIdx.y][threadIdx.x] = A[row * K + aCol];  
         }else{
             SA[threadIdx.y][threadIdx.x] = 0.0f;
         }
@@ -27,18 +31,21 @@ __global__ void tiled_matmul_kernel(const float* A, const float* B, float* C, in
         }else{
             SB[threadIdx.y][threadIdx.x] = 0.0f;
         }
+        
         __syncthreads();
 
-        //computing the dot product for the current tile
-        for(int k = 0; k < blockDim.x; ++k){
+        //accumulate and compute
+        #pragma unroll
+        for(int k = 0; k < TILE_DIM; ++k){
             cValue += SA[threadIdx.y][k] * SB[k][threadIdx.x];
         }
         __syncthreads();
     }
-    if(row < M && col < N ){
+    if(row < M && col < N){
         C[row * N + col] = cValue;
     }
     
+
 }
 
 extern "C" void solve(const float* A, const float* B, float* C, int M, int N, int K) {
